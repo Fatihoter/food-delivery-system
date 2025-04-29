@@ -56,6 +56,10 @@ public class SecurityConfig {
                         .requestMatchers("/api/customer/auth/**").permitAll()
                         .requestMatchers("/api/restaurant/auth/**").permitAll()
                         .requestMatchers("/api/courier/auth/**").permitAll()
+                        // Public endpoints for restaurant data must be before role-restricted endpoints
+                        .requestMatchers("/api/restaurant/menu-items/public/**").permitAll()
+                        .requestMatchers("/api/restaurants/**").permitAll()
+                        // Role-restricted endpoints
                         .requestMatchers("/api/customer/**").hasRole("customer")
                         .requestMatchers("/api/restaurant/**").hasRole("restaurant")
                         .requestMatchers("/api/courier/**").hasRole("courier")
