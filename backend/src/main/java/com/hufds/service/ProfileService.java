@@ -18,166 +18,149 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
-public class ProfileService {
+public class ProfileService implements IProfileService {
 
     private final CustomerRepository customerRepository;
     private final AddressRepository addressRepository;
     private final PasswordEncoder passwordEncoder;
 
-    public Customer getCurrentProfile() {
-        Object principal = SecurityContextHolder.getContext().getAuthentication().getPrincipal();
-        String email;
-
-        if (principal instanceof UserDetails userDetails) {
-            email = userDetails.getUsername();
-        } else if (principal instanceof String stringEmail) {
-            email = stringEmail;
-        } else {
-            throw new CustomException("Not authenticated", HttpStatus.UNAUTHORIZED);
-        }
-
-        return customerRepository.findByEmailAndDeletedAtIsNull(email)
-                .orElseThrow(() -> new CustomException("User not found or account is deleted", HttpStatus.NOT_FOUND));
+    @Override
+    public CustomerProfileDTO getCurrentProfile() {
+        String email = getCurrentUserEmail();
+        Customer customer = customerRepository.findByEmailAndDeletedAtIsNull(email)
+            .orElseThrow(() -> new CustomException("User not found or account is deleted", HttpStatus.NOT_FOUND));
+        return CustomerProfileDTO.fromEntity(customer);
     }
 
+    private String getCurrentUserEmail() {
+        Object principal = SecurityContextHolder.getContext().getAuthentication().getPrincipal();
+        if (principal instanceof UserDetails userDetails) {
+            return userDetails.getUsername();
+        } else if (principal instanceof String stringEmail) {
+            return stringEmail;
+        }
+        throw new CustomException("Not authenticated", HttpStatus.UNAUTHORIZED);
+    }
+
+    @Override
     @Transactional
     public void softDeleteAccount(AccountDeletionDTO deletionDTO) {
-        Customer currentUser = getCurrentProfile();
-
-        if (!currentUser.getCustomerId().equals(deletionDTO.getUserId())) {
-            throw new CustomException("User ID mismatch", HttpStatus.FORBIDDEN);
+        Customer customer = getCurrentCustomer();
+        if (!customer.getCustomerId().equals(deletionDTO.getUserId())) {
+            throw new CustomException("Unauthorized account deletion attempt", HttpStatus.FORBIDDEN);
         }
-
-        if (!Boolean.TRUE.equals(deletionDTO.getConfirmation())) {
-            throw new CustomException("Account deletion must be confirmed", HttpStatus.BAD_REQUEST);
-        }
-
-        currentUser.setDeletedAt(LocalDateTime.now());
-        customerRepository.save(currentUser);
+        customer.setDeletedAt(java.time.LocalDateTime.now());
+        customerRepository.save(customer);
     }
 
+    @Override
     @Transactional
-    public Customer updateProfile(ProfileUpdateDTO dto) {
-        Customer customer = getCurrentProfile();
-
+    public CustomerProfileDTO updateProfile(ProfileUpdateDTO dto) {
+        Customer customer = getCurrentCustomer();
         if (dto.getEmail() != null && !dto.getEmail().equals(customer.getEmail())) {
-            Optional<Customer> existing = customerRepository.findByEmail(dto.getEmail());
-            if (existing.isPresent() && !existing.get().getCustomerId().equals(customer.getCustomerId())) {
-                throw new CustomException("Email is already in use", HttpStatus.CONFLICT);
+            if (customerRepository.findByEmail(dto.getEmail()).isPresent()) {
+                throw new CustomException("Email already in use", HttpStatus.CONFLICT);
             }
             customer.setEmail(dto.getEmail());
         }
-
-        if (dto.getName() != null && !dto.getName().isBlank()) {
+        if (dto.getName() != null) {
             customer.setName(dto.getName());
         }
-
-        if (dto.getPhoneNumber() != null && !dto.getPhoneNumber().isBlank()) {
+        if (dto.getPhoneNumber() != null) {
             customer.setPhoneNumber(dto.getPhoneNumber());
         }
-
-        return customerRepository.save(customer);
+        return CustomerProfileDTO.fromEntity(customerRepository.save(customer));
     }
 
+    @Override
     @Transactional
     public void updatePassword(PasswordUpdateDTO dto) {
-        Customer customer = getCurrentProfile();
-
+        Customer customer = getCurrentCustomer();
         if (!passwordEncoder.matches(dto.getCurrentPassword(), customer.getPassword())) {
             throw new CustomException("Current password is incorrect", HttpStatus.BAD_REQUEST);
         }
-
-        if (!dto.getNewPassword().equals(dto.getConfirmPassword())) {
-            throw new CustomException("New password and confirmation do not match", HttpStatus.BAD_REQUEST);
-        }
-
         customer.setPassword(passwordEncoder.encode(dto.getNewPassword()));
         customerRepository.save(customer);
     }
 
-    public Set<Address> getCurrentUserAddresses() {
-        return getCurrentProfile().getAddresses();
+    @Override
+    public List<AddressDTO> getCurrentUserAddresses() {
+        Customer customer = getCurrentCustomer();
+        return customer.getAddresses().stream()
+            .map(AddressDTO::fromEntity)
+            .collect(Collectors.toList());
     }
 
-    public Set<Order> getCurrentUserOrders() {
-        return getCurrentProfile().getOrders();
+    @Override
+    public List<OrderSummaryDTO> getCurrentUserOrders() {
+        Customer customer = getCurrentCustomer();
+        return customer.getOrders().stream()
+            .map(OrderSummaryDTO::fromEntity)
+            .collect(Collectors.toList());
     }
 
+    @Override
     @Transactional
-    public Address addAddress(AddressDTO dto) {
-        Customer customer = getCurrentProfile();
-
+    public AddressDTO addAddress(AddressDTO dto) {
+        Customer customer = getCurrentCustomer();
         Address address = new Address();
-        address.setStreet(dto.getStreet());
-        address.setCity(dto.getCity());
-        address.setState(dto.getState());
-        address.setZipCode(dto.getZipCode());
-        address.setCountry(dto.getCountry());
-        address.setLatitude(dto.getLatitude() != null ? BigDecimal.valueOf(dto.getLatitude()) : null);
-        address.setLongitude(dto.getLongitude() != null ? BigDecimal.valueOf(dto.getLongitude()) : null);
-        address.setIsDefault(dto.getIsDefault());
         address.setCustomer(customer);
-
-        if (dto.getIsDefault()) {
-            customer.getAddresses().forEach(a -> a.setIsDefault(false));
-            addressRepository.saveAll(customer.getAddresses());
-        }
-
-        address = addressRepository.save(address);
-        customer.getAddresses().add(address);
-        customerRepository.save(customer);
-        return address;
-    }
-
-    @Transactional
-    public Address updateAddress(AddressDTO dto) {
-        Customer customer = getCurrentProfile();
-
-        Address address = customer.getAddresses().stream()
-                .filter(a -> a.getAddressId().equals(dto.getAddressId()))
-                .findFirst()
-                .orElseThrow(() -> new CustomException("Address not found", HttpStatus.NOT_FOUND));
-
         address.setStreet(dto.getStreet());
         address.setCity(dto.getCity());
         address.setState(dto.getState());
         address.setZipCode(dto.getZipCode());
         address.setCountry(dto.getCountry());
-        address.setLatitude(dto.getLatitude() != null ? BigDecimal.valueOf(dto.getLatitude()) : null);
-        address.setLongitude(dto.getLongitude() != null ? BigDecimal.valueOf(dto.getLongitude()) : null);
-
-        if (dto.getIsDefault() && !address.getIsDefault()) {
-            customer.getAddresses().forEach(a -> a.setIsDefault(false));
-            address.setIsDefault(true);
-        } else if (!dto.getIsDefault() && address.getIsDefault()) {
-            if (customer.getAddresses().size() == 1) {
-                throw new CustomException("Cannot remove default status from the only address", HttpStatus.BAD_REQUEST);
-            }
-            address.setIsDefault(false);
-        }
-
-        customerRepository.save(customer);
-        return address;
+        address.setLatitude(dto.getLatitude() != null ? new java.math.BigDecimal(dto.getLatitude().toString()) : null);
+        address.setLongitude(dto.getLongitude() != null ? new java.math.BigDecimal(dto.getLongitude().toString()) : null);
+        address.setIsDefault(dto.getIsDefault());
+        customer.getAddresses().add(address);
+        return AddressDTO.fromEntity(customerRepository.save(customer).getAddresses().stream()
+            .filter(a -> a.getStreet().equals(dto.getStreet()) && a.getCity().equals(dto.getCity()))
+            .findFirst()
+            .orElseThrow(() -> new CustomException("Failed to save address", HttpStatus.INTERNAL_SERVER_ERROR)));
     }
 
+    @Override
+    @Transactional
+    public AddressDTO updateAddress(AddressDTO dto) {
+        Customer customer = getCurrentCustomer();
+        Address address = customer.getAddresses().stream()
+            .filter(a -> a.getAddressId().equals(dto.getAddressId()))
+            .findFirst()
+            .orElseThrow(() -> new CustomException("Address not found", HttpStatus.NOT_FOUND));
+        address.setStreet(dto.getStreet());
+        address.setCity(dto.getCity());
+        address.setState(dto.getState());
+        address.setZipCode(dto.getZipCode());
+        address.setCountry(dto.getCountry());
+        address.setLatitude(dto.getLatitude() != null ? new java.math.BigDecimal(dto.getLatitude().toString()) : null);
+        address.setLongitude(dto.getLongitude() != null ? new java.math.BigDecimal(dto.getLongitude().toString()) : null);
+        address.setIsDefault(dto.getIsDefault());
+        return AddressDTO.fromEntity(customerRepository.save(customer).getAddresses().stream()
+            .filter(a -> a.getAddressId().equals(dto.getAddressId()))
+            .findFirst()
+            .orElseThrow(() -> new CustomException("Failed to update address", HttpStatus.INTERNAL_SERVER_ERROR)));
+    }
+
+    @Override
     @Transactional
     public void deleteAddress(Integer addressId) {
-        Customer customer = getCurrentProfile();
-
+        Customer customer = getCurrentCustomer();
         Address address = customer.getAddresses().stream()
-                .filter(a -> a.getAddressId().equals(addressId))
-                .findFirst()
-                .orElseThrow(() -> new CustomException("Address not found", HttpStatus.NOT_FOUND));
-
-        if (address.getIsDefault() && customer.getAddresses().size() == 1) {
-            throw new CustomException("Cannot delete the only default address", HttpStatus.BAD_REQUEST);
-        }
-
+            .filter(a -> a.getAddressId().equals(addressId))
+            .findFirst()
+            .orElseThrow(() -> new CustomException("Address not found", HttpStatus.NOT_FOUND));
         customer.getAddresses().remove(address);
-        addressRepository.delete(address);
         customerRepository.save(customer);
+    }
+
+    private Customer getCurrentCustomer() {
+        String email = getCurrentUserEmail();
+        return customerRepository.findByEmailAndDeletedAtIsNull(email)
+            .orElseThrow(() -> new CustomException("User not found or account is deleted", HttpStatus.NOT_FOUND));
     }
 }
